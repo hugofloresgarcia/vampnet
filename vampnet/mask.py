@@ -60,7 +60,6 @@ def linear_random(
     assert x.ndim == 3, "x must be (batch, n_codebooks, seq)"
     if not isinstance(r, torch.Tensor):
         r = scalar_to_batch_tensor(r, x.shape[0]).to(x.device).float()
-        r = r[:, None, None]
 
     probs = torch.ones_like(x).to(x.device).float()
     # expand to batch and codebook dims
@@ -99,7 +98,7 @@ def inpaint(x: torch.Tensor,
     return mask
 
 def periodic_mask(x: torch.Tensor, 
-                period: int,width: int = 1, 
+                period: int, width: int = 1, 
                 random_roll=False,
     ):
     mask = full_mask(x)
@@ -141,15 +140,9 @@ def codebook_unmask(
     mask[:, :n_conditioning_codebooks, :] = 0
     return mask
 
-def codebook_mask(mask: torch.Tensor, val1: int, val2: int = None):
+def codebook_mask(mask: torch.Tensor, start: int):
     mask = mask.clone()
-    mask[:, val1:, :] = 1
-    # val2 = val2 or val1
-    # vs = torch.linspace(val1, val2, mask.shape[1])
-    # for t, v in enumerate(vs):
-    #     v = int(v)
-    #     mask[:, v:, t] = 1 
-
+    mask[:, start:, :] = 1
     return mask
 
 def mask_and(
@@ -163,17 +156,13 @@ def dropout(
     mask: torch.Tensor,
     p: float,
 ):
-    # instead of the above, mask along the last dimensions
-    tsteps = mask.shape[-1]
-    tsteps_to_drop = int(tsteps * p)
-    tsteps_to_keep = tsteps - tsteps_to_drop
-    idxs_to_drop = torch.randint(0, tsteps, (tsteps_to_drop,))
-    mask = mask.clone()
-    mask[:, :, idxs_to_drop] = 1
+    assert 0 <= p <= 1, "p must be between 0 and 1"
+    assert mask.max() <= 1, "mask must be binary"
+    assert mask.min() >= 0, "mask must be binary"
+    mask = (~mask.bool()).float()
+    mask = torch.bernoulli(mask * (1 - p))
+    mask = ~mask.round().bool()
     return mask.long()
-
-
-
 
 def mask_or(
     mask1: torch.Tensor, 
@@ -204,27 +193,50 @@ def onset_mask(
     sig: AudioSignal, 
     z: torch.Tensor,
     interface,
-    width: int = 1, 
+    width: int = 1
 ):
     import librosa
+    import madmom
+    from madmom.features.onsets import RNNOnsetProcessor, OnsetPeakPickingProcessor
+    import tempfile
+    import numpy as np 
 
-    onset_frame_idxs = librosa.onset.onset_detect(
-        y=sig.samples[0][0].detach().cpu().numpy(), sr=sig.sample_rate, 
-        hop_length=interface.codec.hop_length,
-        backtrack=True,
-    )
-    if len(onset_frame_idxs) == 0:
-        print("no onsets detected")
-    print("onset_frame_idxs", onset_frame_idxs)
-    print("mask shape", z.shape)
+    with tempfile.NamedTemporaryFile(suffix='.wav', dir='.', delete=False) as f:
+        sig = sig.clone()
+        sig.write(f.name)
 
-    mask = torch.ones_like(z)
-    for idx in onset_frame_idxs:
-        mask[:, :, idx-width:idx+width] = 0
+        proc = RNNOnsetProcessor(online=False)
+        onsetproc = OnsetPeakPickingProcessor(threshold=0.3,
+                                              fps=sig.sample_rate/interface.codec.hop_length)
+        
+        act = proc(f.name)
+        onset_times = onsetproc(act)
 
+        # convert to indices for z array
+        onset_indices = librosa.time_to_frames(onset_times, sr=sig.sample_rate, hop_length=interface.codec.hop_length)
+
+        if onset_indices.shape[0] == 0:
+            mask = empty_mask(z)   
+            print(f"no onsets found, returning empty mask")
+        else: 
+            torch.set_printoptions(threshold=1000)
+            print("onset indices: ", onset_indices)
+            print("onset times: ", onset_times)
+
+            # create a mask, set onset 
+            mask = torch.ones_like(z)
+            n_timesteps = z.shape[-1]
+
+            for onset_index in onset_indices:
+                onset_index = min(onset_index, n_timesteps - 1)
+                onset_index = max(onset_index, 0)
+                mask[:, :, onset_index - width:onset_index + width] = 0.0
+
+            print(mask)
+    
     return mask
 
 
 
 if __name__ == "__main__":
-    sig = AudioSignal("assets/example.wav")
+    pass
