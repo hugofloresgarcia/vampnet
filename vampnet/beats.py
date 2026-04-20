@@ -204,7 +204,7 @@ class WaveBeat(BeatTracker):
     def __init__(self, ckpt_path: str = "checkpoints/wavebeat", device: str = "cpu"):
         from wavebeat.dstcn import dsTCNModel
 
-        model = dsTCNModel.load_from_checkpoint(ckpt_path, map_location=torch.device(device))
+        model = dsTCNModel.load_from_checkpoint(ckpt_path, map_location=torch.device(device), weights_only=False)
         model.eval()
 
         self.device = device
@@ -213,11 +213,10 @@ class WaveBeat(BeatTracker):
     def extract_beats(self, signal: AudioSignal) -> Tuple[np.ndarray, np.ndarray]:
         """returns beat and downbeat times, in  seconds"""
         # extract beats
-        self.model.to('cuda' if torch.cuda.is_available() else 'cpu')
         beats, downbeats = self.model.predict_beats_from_array(
             audio=signal.audio_data.squeeze(0),
             sr=signal.sample_rate,
-            use_gpu=torch.cuda.is_available(),
+            use_gpu=self.device != "cpu",
         )
 
         return beats, downbeats
